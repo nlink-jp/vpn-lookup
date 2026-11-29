@@ -25,8 +25,9 @@ make e2e     # live tests; keys from the environment, each test skips without it
 ```
 
 Go 1.25+. Two dependencies, both the organization's own: the TOML decoder
-`github.com/nlink-jp/toml` (ADR-026) and the MCP protocol layer `github.com/nlink-jp/mcp`
-(organization ADR-030; ADR-0001). Everything else is the standard library.
+`github.com/nlink-jp/toml` (ADR-026) and the MCP layers: `github.com/nlink-jp/mcp` for the
+protocol (organization ADR-030; ADR-0001) and `github.com/nlink-jp/mcptool` for the tool
+conventions (organization ADR-031; ADR-0002). Everything else is the standard library.
 
 ## Layout
 
@@ -42,7 +43,7 @@ internal/verdict/    Pure synthesis: egress first, tor > vpn > proxy > hosting, 
 internal/cache/      Per-source JSON-file cache (ported from shodan-lookup), dir 0700
 internal/engine/     Per-source cache lookups, one request per source, fresh verdicts
 internal/app/        CLI shell: flags (anywhere), validation, text/JSON, --clear-cache
-internal/mcp/        MCP tools on nlink-jp/mcp's server.ToolServer (both eras; ADR-0001): check_ip / cache_status / get_usage;
+internal/mcp/        MCP tools on nlink-jp/mcptool (protocol: nlink-jp/mcp, both eras; ADR-0001, ADR-0002): check_ip / cache_status / get_usage;
                      the 128 KB response ceiling (tail omission); usage.md pinned by meta-tests
 e2e/                 Live suite (build tag "e2e"): ipapi.is's documented example addresses per
                      managed-service type; skips without both keys; ~6 lookups per source
@@ -78,21 +79,26 @@ docs/{en,ja}/        RFP
 
 ## Gotchas
 
-- **The MCP protocol is nlink-jp/mcp's** (ADR-0001, organization ADR-030 §6).
-  `internal/mcp` never handles `initialize` or `server/discover` itself: `Serve`
-  registers `toolsList()` on a `server.ToolServer` and each handler calls
-  `toolsCall`. Tests replay their requests through the module's `client`
-  (`clienttest_test.go`) and run its three probe clients; do not write the
-  handshake by hand in a test. Before initialize, `tools/*` is -32602 — the
-  module's rule, not a defect. Argument names are matched exactly
-  (`decodeArgs`, `jsonNames`).
+- **The MCP protocol is nlink-jp/mcp's, the tool conventions nlink-jp/mcptool's**
+  (ADR-0001, ADR-0002; organization ADR-030, ADR-031). `internal/mcp` never
+  handles `initialize` or decodes arguments itself: `New` registers
+  `toolsList()` with `mcptool.Add` / `AddNoArgs` (the argument struct's names
+  must be the schema's — registration checks it), and `runMCP` runs it with
+  `serve.Run`. Handlers return values, or `*mcptool.Error` with a code from
+  `codes.go`; a new failure gets a code and a row in usage.md's recovery table
+  (`TestUsageHasARowForEveryCode`). Tests run on `mcptool/tooltest`
+  (`clienttest_test.go`: `build`, `toolErrOf`, the probe matrix, the schema
+  contract; `serveWith` for the tests written as request lines); compare codes
+  and messages whole — `invalid_arguments` contains `invalid_argument`.
+  Before initialize, `tools/*` is -32602 — the module's rule, not a defect.
 
 - **The MCP server starts with no key** (get_usage and cache_status answer; check_ip
   returns `no_api_key`); the CLI's lookup path refuses with a usage error naming the
   variables to set.
 - **The response budget lives in the MCP layer.** Names are capped at 200 characters and
-  operator services at 10 in the clients; check_ip's compact JSON drops results from the
-  tail into `omitted` only past 128 KB. A realistic result is ~880 bytes (100 → ~90 KB);
+  operator services at 10 in the clients; check_ip's JSON, measured as sent (one line, HTML
+  characters kept, escaped once more inside the response — `onLine`), drops results from
+  the tail into `omitted` only past 128 KB. A realistic result is ~880 bytes (100 → ~90 KB);
   every name at its cap would be ~430 KB, which is what the backstop is for.
 - **Cache keys carry each source's scope** — its endpoint and an 8-byte fingerprint of its
   key (`app.scope`) — hashed again with the address into the file name. A changed key or
@@ -102,8 +108,8 @@ docs/{en,ja}/        RFP
 - **Notes carry what the verdict alone hides**: a failed source next to a verdict
   (`FailedNote`), and a tor / vpn / proxy report that a managed-service verdict overrode
   (`AlsoReportedNote`).
-- **MCP argument names are exact**: encoding/json matches case-insensitively, so
-  `decodeArgs` checks the raw names against the declared json tags.
+- **MCP argument names are exact**: mcptool matches them case included, so `IPS` is an
+  unknown argument, not `ips`. Do not read raw arguments in a handler.
 - **cache_status makes one network call** when proxycheck.io has a key: its dashboard usage
   API (key in the URL, counts an hour late). ipapi.is exposes no quota.
 - **`--version` is handled before config is read**, so a broken config never hides which
