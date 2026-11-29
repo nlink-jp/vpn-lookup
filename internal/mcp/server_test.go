@@ -162,8 +162,11 @@ func TestToolsListAdvertisesOnlyWhatAnswers(t *testing.T) {
 func TestCacheStatusAnswersWithoutKeys(t *testing.T) {
 	resps := serve(t, testConfig("", ""), callTool(ToolCacheStatus, `{}`))
 	text, isErr := toolText(t, resps[0])
-	if isErr || !strings.Contains(text, `"sources":[]`) {
-		t.Fatalf("cache_status with no key: isErr=%v %s", isErr, text)
+	want := `{"cache_dir":"/nonexistent/vpn-lookup-test-cache","entries":0,"ipapi_ttl_hours":24,` +
+		`"proxycheck_ttl":"clean results 1 hour; anonymous results until delist_datetime, at most 15 minutes",` +
+		`"quota":{"ipapi.is":"not exposed by its API"},"sources":[]}`
+	if isErr || text != want {
+		t.Fatalf("cache_status with no key: isErr=%v\n%s\nwant\n%s", isErr, text, want)
 	}
 }
 
@@ -181,13 +184,13 @@ func TestCacheStatusNamesEnabledSourcesAndNeverAKey(t *testing.T) {
 func TestGetUsageReturnsTheManual(t *testing.T) {
 	resps := serve(t, testConfig("", ""), callTool(ToolGetUsage, `{}`))
 	text, isErr := toolText(t, resps[0])
-	if isErr || !strings.Contains(text, "vpn-lookup MCP server") {
-		t.Fatalf("get_usage: isErr=%v", isErr)
+	if isErr || text != usageMarkdown {
+		t.Fatalf("get_usage is not the manual as plain text: isErr=%v", isErr)
 	}
 }
 
-// An unknown tool is the protocol module's to refuse (-32602); it no longer
-// reaches toolsCall as an isError result.
+// An unknown tool is the protocol module's to refuse (-32602); it never
+// reaches a handler as an isError result.
 func TestUnknownToolIsAProtocolError(t *testing.T) {
 	resps := serve(t, testConfig("", ""), callTool("check_hash", `{"hashes":["x"]}`))
 	e, _ := resps[0]["error"].(map[string]any)
@@ -481,5 +484,23 @@ func TestTheCapMeasuresWhatIsSent(t *testing.T) {
 	}
 	if wire, _ := onLine(text); len(wire) > maxResultBytes {
 		t.Errorf("wire %d over %d", len(wire), maxResultBytes)
+	}
+}
+
+// The server names itself and its version to the client that opens it.
+func TestOpeningNamesTheVersion(t *testing.T) {
+	cl := tooltest.Open(t, build(Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "1.2.3"}))
+	if got := cl.Server(); got.Name != "vpn-lookup" || got.Version != "1.2.3" {
+		t.Errorf("server = %+v", got)
+	}
+}
+
+// Addresses are checked before the keys: a call that could not be sent with
+// a key is refused for its addresses, not for the missing key.
+func TestAddressesAreCheckedBeforeTheKey(t *testing.T) {
+	_, want := ipaddr.ParseBatch([]string{"10.0.0.1"}, MaxPerCall)
+	te := toolErrOf(t, tooltest.Open(t, build(Options{Config: testConfig("", ""), Engine: &fakeEngine{}})), ToolCheckIP, `{"ips":["10.0.0.1"]}`)
+	if want == nil || te.Code != mcptool.CodeInvalidArguments || te.Message != want.Error() {
+		t.Errorf("a private address without keys: %+v, want invalid_arguments %v", te, want)
 	}
 }
