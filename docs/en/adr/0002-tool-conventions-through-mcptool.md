@@ -34,7 +34,7 @@ Follow mcptool's migration policy (`docs/en/migration.md`, through v0.1.5). The 
 | `ips` empty, an address that cannot be sent (not public, malformed, a hostname), too many | `invalid_input` | `invalid_arguments` | `argument: "ips"` |
 | An unknown name, a wrong type | `invalid_input` | `invalid_arguments` (mcptool) | `argument: <name>` |
 | No source has a key | `no_api_key` | `no_api_key` (unchanged) | — |
-| The result cannot be encoded | `internal_error` | `internal_error` (mcptool; unchanged) | — |
+| The result cannot be encoded | `internal_error` | `internal_error` (mcptool; the code is unchanged, the message is mcptool's `the result could not be encoded`) | — |
 
    - Messages stay as they are, `ipaddr.ParseBatch`'s included. A call without `ips` is refused by mcptool, so its message changes from `provide 'ips' …` to mcptool's `missing required argument "ips"` (an empty `ips` keeps today's message).
    - The response ceiling (128 KB) measures the form sent (one line, HTML characters kept, as mcptool writes a value), escaped once more as it travels inside the JSON-RPC response (`onLine`). The very text measured is returned with `mcptool.Text`.
@@ -51,8 +51,8 @@ Follow mcptool's migration policy (`docs/en/migration.md`, through v0.1.5). The 
 
 - A value's JSON is one line (`cache_status` loses its indentation). The values are the same.
 - `<`, `>` and `&` arrive as they are, not as `\u003c`, `\u003e`, `\u0026`. The values are the same. Concretely:
-  - result values: the third-party text in the per-source evidence (provider, operator and company names and the like) and a quota error's text in `cache_status`.
-  - error texts: `ipaddr.ParseBatch`'s messages, which quote the caller's address.
+  - result values: the third-party text in the per-source evidence (provider, operator and company names and the like); each source's `error` text (the other side's error body, and the decoder's message when a 200 carries a body that is not JSON — `invalid character '<' …` for an HTML page); proxycheck.io's warning text in `warnings`; a quota error's text and the `cache_dir` path in `cache_status`.
+  - error texts: `ipaddr.ParseBatch`'s messages, which quote the caller's address, and the config path in the `no_api_key` message.
 - The ceiling measures the form sent. Until now `&` inside the text was sent as `\u0026` too, so `json.Marshal`'s length was the length sent. From now on `&` goes as one character, so a result with many `&` no longer drops addresses it used to.
 - Argument errors take the codes in the table above, with the name in `details.argument`. An unknown name or a wrong type reads `unknown argument "…"` or `argument "…" must be …`.
 - In a call with several errors, the one reported first may change (unknown, then required, then type).

@@ -34,7 +34,7 @@ mcptool の移行の方針（`docs/ja/migration.ja.md`、v0.1.5 まで）に従�
 | `ips` が空・送れないアドレス（公開でない、形が誤り、ホスト名）・多すぎる | `invalid_input` | `invalid_arguments` | `argument: "ips"` |
 | 未知の名前・型の誤り | `invalid_input` | `invalid_arguments`（mcptool） | `argument: <名前>` |
 | どのソースにも鍵が無い | `no_api_key` | `no_api_key`（いまのまま） | — |
-| 結果を書き出せない | `internal_error` | `internal_error`（mcptool。いまのまま） | — |
+| 結果を書き出せない | `internal_error` | `internal_error`（mcptool。コードはいまのまま、文言は mcptool の `the result could not be encoded`） | — |
 
    - 文言は、いまの文をそのまま使う（`ipaddr.ParseBatch` の文も、そのまま）。`ips` の無い呼び出しは mcptool が断るので、文言が `provide 'ips' …` から mcptool の `missing required argument "ips"` になる（空の `ips` は、いまの文のまま）。
    - 応答の上限（128 KB）は、送る形（mcptool が値を書くのと同じ 1 行、HTML の文字を逃がさない）を、JSON-RPC の応答の中でもう一度逃がした長さで測る（`onLine`）。測った文そのものを `mcptool.Text` で返す。
@@ -51,8 +51,8 @@ mcptool の移行の方針（`docs/ja/migration.ja.md`、v0.1.5 まで）に従�
 
 - 値の JSON が 1 行になる（`cache_status` の字下げをやめる）。値は同じ。
 - `<`・`>`・`&` が逃がされずに届く。`\u003c`・`\u003e`・`\u0026` ではなく、そのまま届く。値は同じ。具体的には次のものである。
-  - 結果の値: ソースごとの根拠に入る第三者の文（プロバイダ・運営者・会社の名前など）、`cache_status` の利用量の誤りの文。
-  - 誤りの文: 呼び出し側のアドレスを引用する `ipaddr.ParseBatch` の文。
+  - 結果の値: ソースごとの根拠に入る第三者の文（プロバイダ・運営者・会社の名前など）、ソースごとの `error` の文（相手の誤りの本文と、200 で JSON でない本文が返ったときの読み取りの誤りの文。HTML のページなら `invalid character '<' …`）、`warnings` に入る proxycheck.io の警告の文、`cache_status` の利用量の誤りの文、`cache_dir` のパス。
+  - 誤りの文: 呼び出し側のアドレスを引用する `ipaddr.ParseBatch` の文、`no_api_key` の文に入る設定のパス。
 - 上限は送る形で測る。いままでは文の中の `&` も `\u0026` で送っていたので、`json.Marshal` の長さが送る長さだった。これからは `&` を 1 字で送るので、`&` の多い結果は、いままで落としていたアドレスを落とさなくなる。
 - 引数の誤りのコードが、上の表のとおりになり、`details.argument` に名前が入る。未知の名前・型の誤りの文言は `unknown argument "…"`・`argument "…" must be …` になる。
 - 誤りが重なった呼び出しで、最初に返す誤りが変わりうる（未知 → 必須 → 型の順）。

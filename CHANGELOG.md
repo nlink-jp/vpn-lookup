@@ -19,12 +19,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     names the argument; the messages are today's, except that a missing `ips`
     is worded `missing required argument "ips"` and an unknown or wrong-typed
     argument `unknown argument "…"` / `argument "…" must be …`. `no_api_key`
-    and `internal_error` stay.
+    and `internal_error` stay; an encode failure is worded mcptool's `the
+    result could not be encoded` instead of `encode result: …`.
   - Results are JSON on one line (no indentation), and `<`, `>` and `&` arrive
     unescaped: in result values (provider, operator and company names, and
-    the other third-party text in the per-source evidence; a quota error's
-    text in `cache_status`) and in error messages that quote the caller's
-    address. The values are the same.
+    the other third-party text in the per-source evidence; each source's
+    `error` text, including the decoder's complaint about an HTML body;
+    proxycheck.io's warnings; a quota error's text and the cache path in
+    `cache_status`) and in error messages that quote the caller's address or
+    the config path. The values are the same.
   - The 128 KB ceiling measures the text as it is now sent (one line, HTML
     characters kept), so a result full of `&` keeps addresses it used to
     drop.
