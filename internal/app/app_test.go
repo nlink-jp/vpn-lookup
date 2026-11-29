@@ -272,8 +272,10 @@ func TestMCPRejectsPositionalArgs(t *testing.T) {
 
 func TestMCPStartsWithoutKeys(t *testing.T) {
 	isolate(t)
-	if name := openMCP(t).Server().Name; name != "vpn-lookup" {
-		t.Fatalf("serverInfo.name = %q", name)
+	// openMCP runs the subcommand at version "t": the version it reports is
+	// the one the subcommand was given.
+	if got := openMCP(t).Server(); got.Name != "vpn-lookup" || got.Version != "t" {
+		t.Fatalf("serverInfo = %+v", got)
 	}
 }
 
