@@ -157,3 +157,18 @@ func TestInstructionsCoverTheEssentials(t *testing.T) {
 		}
 	}
 }
+
+// Every code a tool can fail with has a row in the recovery table: mcptool's
+// own and this package's. A row is matched with its closing backtick, so
+// invalid_argument would not pass for invalid_arguments; and no row is left
+// for the retired invalid_input.
+func TestUsageHasARowForEveryCode(t *testing.T) {
+	for _, code := range []string{"invalid_arguments", "missing_argument", "internal_error", CodeNoAPIKey} {
+		if !strings.Contains(usageMarkdown, "| `"+code+"` |") {
+			t.Errorf("usage.md's recovery table has no row for %q", code)
+		}
+	}
+	if strings.Contains(usageMarkdown, "invalid_input") {
+		t.Error("usage.md still names invalid_input, which no tool answers with")
+	}
+}

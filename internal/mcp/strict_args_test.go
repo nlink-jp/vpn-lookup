@@ -1,15 +1,16 @@
 package mcp
 
 import (
-	"encoding/json"
-	"strings"
 	"testing"
+
+	"github.com/nlink-jp/mcptool"
+	"github.com/nlink-jp/mcptool/tooltest"
 )
 
 // TestUnknownArgumentIsRefusedByName is the enforcing half of org ADR-021 §4:
 // additionalProperties:false only tells a client what is allowed, and a client
 // that does not check the schema sends the typo anyway. Every tool must refuse
-// it, and the message must name the offending field.
+// it, naming the offending argument; another case is another name.
 func TestUnknownArgumentIsRefusedByName(t *testing.T) {
 	for _, tc := range []struct{ tool, args, field string }{
 		{ToolCheckIP, `{"ips":["8.8.8.8"],"refesh":true}`, "refesh"},
@@ -19,27 +20,28 @@ func TestUnknownArgumentIsRefusedByName(t *testing.T) {
 		{ToolCacheStatus, `{"verbose":true}`, "verbose"},
 		{ToolGetUsage, `{"topic":"verdicts"}`, "topic"},
 	} {
-		t.Run(tc.tool, func(t *testing.T) {
-			text, isErr := toolText(t, serve(t, testConfig("", ""), callTool(tc.tool, tc.args))[0])
-			if !isErr {
-				t.Fatalf("%s accepted unknown argument %q: %s", tc.tool, tc.field, text)
-			}
-			var e struct{ Code, Message string }
-			if err := json.Unmarshal([]byte(text), &e); err != nil {
-				t.Fatalf("tool error is not structured JSON: %v (%s)", err, text)
-			}
-			if e.Code != CodeInvalidInput || !strings.Contains(e.Message, `unknown field "`+tc.field+`"`) {
-				t.Fatalf("got %+v; want invalid_input naming %q", e, tc.field)
+		t.Run(tc.tool+"/"+tc.field, func(t *testing.T) {
+			eng := &fakeEngine{}
+			te := toolErrOf(t, tooltest.Open(t, build(Options{Config: testConfig("ik", ""), Engine: eng})), tc.tool, tc.args)
+			if te.Code != mcptool.CodeInvalidArguments || te.Details["argument"] != tc.field ||
+				te.Message != `unknown argument "`+tc.field+`"` || len(eng.calls) != 0 {
+				t.Fatalf("got %+v; want invalid_arguments naming %q", te, tc.field)
 			}
 		})
 	}
 }
 
-// A wrong-typed argument is refused, not read as "no arguments".
+// A wrong-typed argument is refused, naming it, not read as "no arguments".
 func TestMalformedArgumentsAreRefused(t *testing.T) {
-	text, isErr := toolText(t, serve(t, testConfig("", ""), callTool(ToolCheckIP, `{"ips":"8.8.8.8"}`))[0])
-	if !isErr || !strings.Contains(text, CodeInvalidInput) {
-		t.Fatalf("isErr=%v %s", isErr, text)
+	for _, c := range []struct{ args, field, msg string }{
+		{`{"ips":"8.8.8.8"}`, "ips", `argument "ips" must be an array`},
+		{`{"ips":[1]}`, "ips", `argument "ips": 0 must be a string`},
+		{`{"ips":["8.8.8.8"],"refresh":"yes"}`, "refresh", `argument "refresh" must be a boolean`},
+	} {
+		te := toolErrOf(t, tooltest.Open(t, build(Options{Config: testConfig("ik", ""), Engine: &fakeEngine{}})), ToolCheckIP, c.args)
+		if te.Code != mcptool.CodeInvalidArguments || te.Details["argument"] != c.field || te.Message != c.msg {
+			t.Errorf("%s: %+v, want %q", c.args, te, c.msg)
+		}
 	}
 }
 

@@ -13,8 +13,13 @@ import (
 
 	"github.com/nlink-jp/mcp"
 	"github.com/nlink-jp/mcp/client"
+	"github.com/nlink-jp/mcptool"
+	mcpserve "github.com/nlink-jp/mcptool/serve"
+	"github.com/nlink-jp/mcptool/tooltest"
+
 	"github.com/nlink-jp/vpn-lookup/internal/config"
 	"github.com/nlink-jp/vpn-lookup/internal/engine"
+	"github.com/nlink-jp/vpn-lookup/internal/ipaddr"
 	"github.com/nlink-jp/vpn-lookup/internal/ipapi"
 	"github.com/nlink-jp/vpn-lookup/internal/proxycheck"
 	"github.com/nlink-jp/vpn-lookup/internal/verdict"
@@ -52,19 +57,65 @@ func serve(t *testing.T, cfg *config.Config, lines ...string) []map[string]any {
 	return serveWith(t, Options{Config: cfg, Engine: &fakeEngine{}, Version: "test"}, lines...)
 }
 
+// serveWith opens the server over o with nlink-jp/mcp's client (mcptool's
+// tooltest) and answers each request line in the shape a JSON-RPC response
+// has: initialize, tools/list and tools/call, or a protocol error's code.
 func serveWith(t *testing.T, o Options, lines ...string) []map[string]any {
 	t.Helper()
-	out := serveOverClient(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, o, in, w)
-	}, strings.Join(lines, "\n"))
+	cl := tooltest.Open(t, build(o))
 	var resps []map[string]any
-	dec := json.NewDecoder(out)
-	for dec.More() {
-		var m map[string]any
-		if err := dec.Decode(&m); err != nil {
-			t.Fatalf("decode response: %v", err)
+	for _, line := range lines {
+		var req struct {
+			Method string `json:"method"`
+			Params struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			} `json:"params"`
 		}
-		resps = append(resps, m)
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			t.Fatalf("request %s: %v", line, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		switch req.Method {
+		case "initialize":
+			resps = append(resps, map[string]any{"result": map[string]any{
+				"serverInfo": map[string]any{"name": cl.Server().Name}, "instructions": cl.Instructions(),
+			}})
+		case "tools/list":
+			list, err := cl.ListTools(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tools []any
+			for _, tl := range list.Tools {
+				tools = append(tools, map[string]any{"name": tl.Name})
+			}
+			resps = append(resps, map[string]any{"result": map[string]any{"tools": tools}})
+		case "tools/call":
+			var args any
+			if len(req.Params.Arguments) > 0 {
+				args = req.Params.Arguments
+			}
+			res, err := cl.CallTool(ctx, req.Params.Name, args, nil)
+			var pe *mcp.Error
+			switch {
+			case errors.As(err, &pe):
+				resps = append(resps, map[string]any{"error": map[string]any{"code": float64(pe.Code), "message": pe.Message}})
+			case err != nil:
+				t.Fatal(err)
+			default:
+				var c struct{ Text string }
+				if len(res.Content) > 0 {
+					_ = json.Unmarshal(res.Content[0], &c)
+				}
+				resps = append(resps, map[string]any{"result": map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": c.Text}}, "isError": res.IsError,
+				}})
+			}
+		default:
+			t.Fatalf("serveWith: method %q", req.Method)
+		}
+		cancel()
 	}
 	return resps
 }
@@ -111,7 +162,7 @@ func TestToolsListAdvertisesOnlyWhatAnswers(t *testing.T) {
 func TestCacheStatusAnswersWithoutKeys(t *testing.T) {
 	resps := serve(t, testConfig("", ""), callTool(ToolCacheStatus, `{}`))
 	text, isErr := toolText(t, resps[0])
-	if isErr || !strings.Contains(text, `"sources": []`) {
+	if isErr || !strings.Contains(text, `"sources":[]`) {
 		t.Fatalf("cache_status with no key: isErr=%v %s", isErr, text)
 	}
 }
@@ -168,38 +219,53 @@ func TestCheckIPAnswersThroughTheEngine(t *testing.T) {
 	}
 }
 
+// Every refusal comes before anything is sent and names ips: the handler's
+// own and ipaddr.ParseBatch's messages whole, mcptool's in its wording.
 func TestCheckIPRefusesBeforeAnythingIsSent(t *testing.T) {
-	for args, want := range map[string]string{
-		`{"ips":[]}`:                     "provide 'ips'",
-		`{}`:                             "provide 'ips'",
-		`{"ips":["8.8.8.8","10.0.0.1"]}`: "private",
-		`{"ips":["example.com"]}`:        "not an IP address",
-		`{"ips":"8.8.8.8"}`:              "cannot unmarshal",
+	parse := func(in ...string) string {
+		_, err := ipaddr.ParseBatch(in, MaxPerCall)
+		if err == nil {
+			t.Fatalf("ParseBatch accepted %v", in)
+		}
+		return err.Error()
+	}
+	for _, c := range []struct{ args, code, msg string }{
+		{`{"ips":[]}`, mcptool.CodeInvalidArguments, fmt.Sprintf("provide 'ips' (1-%d public addresses)", MaxPerCall)},
+		{`{}`, mcptool.CodeMissingArgument, `missing required argument "ips"`},
+		{`{"ips":null}`, mcptool.CodeMissingArgument, `missing required argument "ips"`},
+		{`{"ips":["8.8.8.8","10.0.0.1"]}`, mcptool.CodeInvalidArguments, parse("8.8.8.8", "10.0.0.1")},
+		{`{"ips":["example.com"]}`, mcptool.CodeInvalidArguments, parse("example.com")},
+		{`{"ips":"8.8.8.8"}`, mcptool.CodeInvalidArguments, `argument "ips" must be an array`},
 	} {
 		eng := &fakeEngine{}
-		text, isErr := toolText(t, serveWith(t, Options{Config: testConfig("ik", ""), Engine: eng}, callTool(ToolCheckIP, args))[0])
-		if !isErr || !strings.Contains(text, CodeInvalidInput) || !strings.Contains(text, want) || len(eng.calls) != 0 {
-			t.Errorf("%s: isErr=%v text=%s calls=%v", args, isErr, text, eng.calls)
+		te := toolErrOf(t, tooltest.Open(t, build(Options{Config: testConfig("ik", ""), Engine: eng})), ToolCheckIP, c.args)
+		if te.Code != c.code || te.Details["argument"] != "ips" || te.Message != c.msg || len(eng.calls) != 0 {
+			t.Errorf("%s: %+v calls=%v, want %s %q", c.args, te, eng.calls, c.code, c.msg)
 		}
 	}
 }
 
 func TestCheckIPWithoutKeysIsNoAPIKey(t *testing.T) {
 	eng := &fakeEngine{}
-	text, isErr := toolText(t, serveWith(t, Options{Config: testConfig("", ""), Engine: eng}, callTool(ToolCheckIP, `{"ips":["8.8.8.8"]}`))[0])
-	if !isErr || !strings.Contains(text, CodeNoAPIKey) || len(eng.calls) != 0 {
-		t.Fatalf("isErr=%v text=%s calls=%v", isErr, text, eng.calls)
+	cfg := testConfig("", "")
+	want := cfg.Ready()
+	te := toolErrOf(t, tooltest.Open(t, build(Options{Config: cfg, Engine: eng})), ToolCheckIP, `{"ips":["8.8.8.8"]}`)
+	if want == nil || te.Code != CodeNoAPIKey || te.Message != want.Error() || len(eng.calls) != 0 {
+		t.Fatalf("%+v calls=%v, want no_api_key %v", te, eng.calls, want)
 	}
 }
 
 func TestCheckIPOverTheCeilingIsRefused(t *testing.T) {
-	var ips []string
+	var ips, raw []string
 	for i := 1; i <= MaxPerCall+1; i++ {
-		ips = append(ips, fmt.Sprintf("%q", fmt.Sprintf("8.8.%d.%d", i/250, i%250+1)))
+		ip := fmt.Sprintf("8.8.%d.%d", i/250, i%250+1)
+		ips = append(ips, fmt.Sprintf("%q", ip))
+		raw = append(raw, ip)
 	}
-	text, isErr := toolText(t, serve(t, testConfig("ik", ""), callTool(ToolCheckIP, `{"ips":[`+strings.Join(ips, ",")+`]}`))[0])
-	if !isErr || !strings.Contains(text, "ceiling") {
-		t.Fatalf("isErr=%v %s", isErr, text)
+	_, want := ipaddr.ParseBatch(raw, MaxPerCall)
+	te := toolErrOf(t, tooltest.Open(t, build(Options{Config: testConfig("ik", ""), Engine: &fakeEngine{}})), ToolCheckIP, `{"ips":[`+strings.Join(ips, ",")+`]}`)
+	if want == nil || te.Code != mcptool.CodeInvalidArguments || te.Details["argument"] != "ips" || te.Message != want.Error() {
+		t.Fatalf("%+v, want invalid_arguments naming ips: %v", te, want)
 	}
 }
 
@@ -250,16 +316,16 @@ func TestRealisticResultsFitWithoutOmission(t *testing.T) {
 	for i := 0; i < MaxPerCall; i++ {
 		r.Results = append(r.Results, res)
 	}
-	out := capResult(r)
-	if len(r.Omitted) != 0 || len(out.Content[0].Text) > maxResultBytes {
-		t.Fatalf("realistic results were cut: omitted %d, %d bytes", len(r.Omitted), len(out.Content[0].Text))
+	out, err := capResult(r)
+	if err != nil || len(r.Omitted) != 0 || len(out) > maxResultBytes {
+		t.Fatalf("realistic results were cut: omitted %d, %d bytes (%v)", len(r.Omitted), len(out), err)
 	}
 }
 
 func TestCacheStatusReportsQuotaAndItsFailure(t *testing.T) {
 	ok := func() (*proxycheck.Usage, error) { return &proxycheck.Usage{QueriesToday: 12, DailyLimit: 1000}, nil }
 	text, _ := toolText(t, serveWith(t, Options{Config: testConfig("", "pk"), Engine: &fakeEngine{}, Quota: ok}, callTool(ToolCacheStatus, `{}`))[0])
-	if !strings.Contains(text, `"queries_today": 12`) || !strings.Contains(text, `"daily_limit": 1000`) || !strings.Contains(text, "not exposed") {
+	if !strings.Contains(text, `"queries_today":12`) || !strings.Contains(text, `"daily_limit":1000`) || !strings.Contains(text, "not exposed") {
 		t.Fatalf("cache_status = %s", text)
 	}
 	bad := func() (*proxycheck.Usage, error) { return nil, errors.New("proxycheck.io: usage: HTTP 500") }
@@ -301,7 +367,15 @@ func wireLongest(t *testing.T, o Options, tool string, args any) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { _ = Serve(ctx, o, inR, outW); _ = outW.Close(); close(done) }()
+	s, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = mcpserve.Run(ctx, s, mcpserve.Options{Stdin: inR, Stdout: outW})
+		_ = outW.Close()
+		close(done)
+	}()
 	lines := &lineMeter{}
 	kill := func() { _ = inW.Close(); _ = outR.Close() }
 	conn, err := client.NewLineConn(io.TeeReader(outR, lines), inW, kill, client.LineOptions{})
@@ -338,22 +412,10 @@ func (m *lineMeter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ADR-030 §7: the server against the three probe clients (legacy only,
-// dual-era, modern only).
-func TestAgainstTheProbeClients(t *testing.T) {
-	o := Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "test"}
-	probeMatrix(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, o, in, w)
-	})
-}
-
 // The client that opens the server receives the instructions — the hint that
 // points it at get_usage — whichever era it opens in.
 func TestOpeningCarriesTheInstructions(t *testing.T) {
-	o := Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "test"}
-	cl := openWith(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, o, in, w)
-	}, client.Options{})
+	cl := tooltest.Open(t, build(Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "test"}))
 	if got := cl.Instructions(); got != Instructions {
 		t.Errorf("instructions = %q, want the package's Instructions", got)
 	}
@@ -367,9 +429,57 @@ func (brokenStdin) Read([]byte) (int, error) { return 0, errors.New("broken stdi
 // passes its stderr — not to os.Stderr behind the caller's back.
 func TestDiagnosticsGoToTheGivenLog(t *testing.T) {
 	var log bytes.Buffer
-	o := Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "test", Log: &log}
-	_ = Serve(context.Background(), o, brokenStdin{}, io.Discard)
+	s, err := New(Options{Config: testConfig("", ""), Engine: &fakeEngine{}, Version: "test", Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = mcpserve.Run(context.Background(), s, mcpserve.Options{Stdin: brokenStdin{}, Stdout: io.Discard})
 	if !strings.Contains(log.String(), "reading stdin failed") {
 		t.Fatalf("log = %q, want the protocol layer's warning", log.String())
+	}
+}
+
+// onLine writes what mcptool writes: HTML characters kept, one line.
+func TestOnLineKeepsHTMLCharacters(t *testing.T) {
+	b, err := onLine("<a&b>")
+	if err != nil || string(b) != `"<a&b>"` {
+		t.Fatalf("onLine = %s, %v", b, err)
+	}
+}
+
+// The cap is measured on the text as sent: escaped a second time, but with
+// HTML characters kept. A result full of & that json.Marshal would count six
+// times over fits, and keeps every address; a result full of quotes whose
+// inner JSON fits but whose escaped text does not, is cut.
+func TestTheCapMeasuresWhatIsSent(t *testing.T) {
+	mk := func(name string) *checkIPResult {
+		r := &checkIPResult{Report: &engine.Report{}, Provenance: provenance}
+		for i := 0; i < MaxPerCall; i++ {
+			r.Results = append(r.Results, engine.Result{IP: fmt.Sprintf("8.8.0.%d", i+1), Verdict: verdict.VPN,
+				Providers: engine.Providers{IPAPI: name}})
+		}
+		return r
+	}
+	amp := mk(strings.Repeat("&", 1100))
+	if b, _ := json.Marshal(amp); len(b) <= maxResultBytes {
+		t.Fatalf("setup: json.Marshal size %d does not cross %d", len(b), maxResultBytes)
+	}
+	text, err := capResult(amp)
+	if err != nil || len(amp.Omitted) != 0 {
+		t.Errorf("a result that fits as sent lost %d addresses (%v)", len(amp.Omitted), err)
+	}
+	if wire, _ := onLine(text); len(wire) > maxResultBytes {
+		t.Errorf("wire %d over %d", len(wire), maxResultBytes)
+	}
+	quotes := mk(strings.Repeat(`"`, 400))
+	if inner, _ := onLine(quotes); len(inner) > maxResultBytes {
+		t.Fatalf("setup: the inner JSON %d already crosses %d", len(inner), maxResultBytes)
+	}
+	text, err = capResult(quotes)
+	if err != nil || len(quotes.Omitted) == 0 {
+		t.Errorf("a result whose escaped text crosses the cap was not cut (%v)", err)
+	}
+	if wire, _ := onLine(text); len(wire) > maxResultBytes {
+		t.Errorf("wire %d over %d", len(wire), maxResultBytes)
 	}
 }

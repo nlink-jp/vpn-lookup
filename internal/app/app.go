@@ -14,10 +14,10 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/nlink-jp/mcptool/serve"
 
 	"github.com/nlink-jp/vpn-lookup/internal/cache"
 	"github.com/nlink-jp/vpn-lookup/internal/config"
@@ -226,9 +226,6 @@ func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// notifyContext is signal.NotifyContext; a test stands in for the signal.
-var notifyContext = signal.NotifyContext
-
 // runMCP starts the stdio MCP server. Diagnostics go to stderr only: stdout
 // belongs to the JSON-RPC stream. It starts without any key, so that get_usage
 // and cache_status answer before the operator has configured anything.
@@ -257,11 +254,14 @@ func runMCP(args []string, version string, stdin io.Reader, stdout, stderr io.Wr
 		pc := &proxycheck.Client{HTTP: keyClient(cfg), BaseURL: cfg.ProxycheckBaseURL, APIKey: cfg.ProxycheckKey, UserAgent: "vpn-lookup/" + version}
 		opts.Quota = pc.Usage
 	}
-	// SIGINT and SIGTERM cancel the server's ctx: it returns at once and its
-	// cleanup runs (server-migration §2).
-	ctx, stop := notifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := mcp.Serve(ctx, opts, stdin, stdout); err != nil {
+	s, err := mcp.New(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: mcp: %v\n", err)
+		return exitError
+	}
+	// serve.Run cancels the server's ctx on SIGINT and SIGTERM (a test stands
+	// in for the signal through serve.NotifyContext): it returns at once.
+	if err := serve.Run(context.Background(), s, serve.Options{Stdin: stdin, Stdout: stdout}); err != nil {
 		fmt.Fprintf(stderr, "error: mcp: %v\n", err)
 		return exitError
 	}

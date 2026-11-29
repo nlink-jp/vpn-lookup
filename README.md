@@ -134,7 +134,9 @@ it exits at end of input.
 | `get_usage` | the server's operating manual — call it once before first use |
 
 The server starts even with no key (`check_ip` then answers `no_api_key`). Arguments are
-checked strictly: an undeclared argument is refused by name. A result that would cross
+checked strictly: an undeclared argument (names match exactly, case included) or one of
+the wrong type is `invalid_arguments`, and `ips` left out is `missing_argument`, each naming
+the argument in `details.argument`. A result that would cross
 128 KB loses addresses from its tail, listed in `omitted` (a realistic 100-address answer
 is about 90 KB).
 

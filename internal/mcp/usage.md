@@ -80,16 +80,17 @@ No arguments. Reports `sources` (the services that have a key — an empty list 
 
 ## Arguments are strict
 
-Every tool refuses an argument it does not declare, naming it: `arguments: json: unknown field "refesh"`. A wrong-typed argument is refused the same way. Nothing runs before the arguments decode, so a refused call asks neither service. Note that `check_ip` takes `ips` (an array), not `ip`.
+Every tool refuses an argument it does not declare, naming it: `invalid_arguments` with the message `unknown argument "refesh"` and `details.argument` set to `refesh`. Names match exactly, case included — `IPS` is not `ips`. A wrong-typed argument is refused the same way (`argument "ips" must be an array`), and `ips` left out is `missing_argument`. Nothing runs before the arguments decode, so a refused call asks neither service. Note that `check_ip` takes `ips` (an array), not `ip`.
 
 ## Error recovery
 
-Tool errors are structured JSON: `{"code": ..., "message": ...}` with `isError: true`.
+Tool errors are structured JSON: `{"code": ..., "message": ..., "details": ...}` with `isError: true`; an argument error names the argument in `details.argument`.
 
 | code | meaning | recovery |
 |------|---------|----------|
-| `invalid_input` | an address that cannot be sent (non-public, malformed, a hostname — resolve it with doh-lookup first), `ips` empty or over 100 distinct, an undeclared argument, or one of the wrong JSON type | fix the input and call again; the message names the offending address or field |
+| `invalid_arguments` | an address that cannot be sent (non-public, malformed, a hostname — resolve it with doh-lookup first), `ips` empty or over 100 distinct, an undeclared argument (names match exactly, case included), or one of the wrong JSON type; `details.argument` names the argument | fix the input and call again; the message names the offending address or argument |
+| `missing_argument` | `check_ip` was called without `ips` (or with `null`); `details.argument` is `ips` | give `ips` |
 | `no_api_key` | `check_ip` was called but neither service has a key | the operator sets `[ipapi] api_key` and/or `[proxycheck] api_key` (one key per organization each) and restarts the server |
-| `internal_error` | the result could not be encoded | report it; it is a bug |
+| `internal_error` | a failure of the server's own (the result could not be encoded) | report it; calling again will not help |
 
 A failure of one service for some addresses is not a tool error: those results carry the source's `error`, `degraded: true`, and — when nothing was reported — the verdict `unknown`.
